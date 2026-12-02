@@ -1,0 +1,87 @@
+# Сөйлеу аралы: GitHub сам озвучивает сайт и публикует его на GitHub Pages.
+# Запускается при каждом изменении файлов и вручную кнопкой «Run workflow».
+name: Озвучка и публикация сайта
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Озвучить и собрать сайт
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Скачать файлы репозитория
+        uses: actions/checkout@v6
+
+      - name: Установить Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Установить edge-tts и Playwright
+        run: python -m pip install --upgrade edge-tts playwright
+
+      - name: Найти все фразы сайта (kk, ru, en)
+        # если этот шаг не получится, берётся готовый список voice/phrases.json
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          python -m playwright install --with-deps chromium
+          python voice/collect_phrases.py
+
+      - name: Достать записи с прошлых запусков
+        uses: actions/cache/restore@v5
+        with:
+          path: voice/audio_cache
+          key: voices-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            voices-
+
+      - name: Озвучить новые фразы
+        env:
+          VOICE_MINUTES: '100'
+          VOICE_PARALLEL: '4'
+        run: python voice/make_voice.py
+
+      - name: Сохранить записи для следующих запусков
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: voice/audio_cache
+          key: voices-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Подготовить сайт для GitHub Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - name: Архив сайта со звуком (можно скачать)
+        uses: actions/upload-artifact@v6
+        with:
+          name: soileu-araly-site
+          path: _site
+          retention-days: 14
+
+  deploy:
+    name: Опубликовать
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Опубликовать на GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
